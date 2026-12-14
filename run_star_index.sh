@@ -33,7 +33,7 @@ download_and_install_cellranger() {
     (
         mkdir -p "cellranger-${version}"
         cd "cellranger-${version}"
-        wget -nv -O "cellranger-${version}-${arch}.tar.gz" \
+        wget --tries=5 --retry-connrefused --waitretry=10 -nv -O "cellranger-${version}-${arch}.tar.gz" \
             "${BASE_URL}/${version}/cellranger-${version}-${arch}.tar.gz"
         tar -xzf "cellranger-${version}-${arch}.tar.gz"
     )
@@ -83,9 +83,25 @@ if [[ ("${GENOME_URL}" == "null" || "${GTF_URL}" == "null") && ("${LOCAL_GENOME_
     exit 1
 fi
 
-# Calculate memory and threads
+# Calculate memory and threads. In a container, /proc/meminfo and nproc show the
+# whole host; use the cgroup v2 limits (memory.max, cpu.max) when they are set.
 NUM_THREADS=$(nproc)
 TOTAL_MEM_GB=$(awk '/MemTotal/ {print int($2 / 1024 / 1024)}' /proc/meminfo)
+if [[ -r /sys/fs/cgroup/memory.max ]]; then
+    _mem_max="$(cat /sys/fs/cgroup/memory.max)"
+    if [[ "${_mem_max}" != "max" ]]; then
+        _limit_gb=$(( _mem_max / 1024 / 1024 / 1024 ))
+        (( _limit_gb < TOTAL_MEM_GB )) && TOTAL_MEM_GB=${_limit_gb}
+    fi
+fi
+if [[ -r /sys/fs/cgroup/cpu.max ]]; then
+    read -r _quota _period < /sys/fs/cgroup/cpu.max
+    if [[ "${_quota}" != "max" ]]; then
+        _limit_cpus=$(( (_quota + _period - 1) / _period ))
+        (( _limit_cpus < NUM_THREADS )) && NUM_THREADS=${_limit_cpus}
+    fi
+fi
+echo "Using ${NUM_THREADS} threads and $(awk "BEGIN {print int(${TOTAL_MEM_GB} * 0.8)}") GB of memory"
 MEM_TO_USE_GB=$(awk "BEGIN {print int(${TOTAL_MEM_GB} * 0.8)}")
 
 # Create output directory if it doesn't exist
@@ -103,11 +119,11 @@ elif [[ "${GENOME_URL}" != "null" && "${GTF_URL}" != "null" ]]; then
     GTF_FILENAME="${SPECIES}_${ASSEMBLY_VERSION}_annotations.gtf"
 
     # Download and decompress genome DNA fasta file
-    wget -nv -O "${GENOME_FILENAME}.gz" "${GENOME_URL}"
+    wget --tries=5 --retry-connrefused --waitretry=10 -nv -O "${GENOME_FILENAME}.gz" "${GENOME_URL}"
     gunzip --force "${GENOME_FILENAME}.gz"
 
     # Download and decompress genome annotation GTF file
-    wget -nv -O "${GTF_FILENAME}.gz" "${GTF_URL}"
+    wget --tries=5 --retry-connrefused --waitretry=10 -nv -O "${GTF_FILENAME}.gz" "${GTF_URL}"
     gunzip --force "${GTF_FILENAME}.gz"
 else
     echo "Error: Incomplete file sources (either local or URL) for '$SPECIES'."
